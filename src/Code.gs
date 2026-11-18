@@ -10,7 +10,7 @@
  *                  las notificaciones (exige la clave que muestra la app en Ajustes).
  */
 
-const VERSION_APP = '5.5.9';
+const VERSION_APP = '5.6.0';
 const REPO = 'sebastiandemarcoz-glitch/controlgastos';   // de acá se bajan las actualizaciones
 const RAW = 'https://raw.githubusercontent.com/' + REPO + '/main/app/';
 
@@ -642,9 +642,31 @@ function extrasCarga() {
   try { const c = cotizacion_(); r.cot = c.v; r.cotFecha = c.f; r.cotOk = c.ok; } catch (e) { r.cotOk = false; }
   try { r.app = infoVersion_(); } catch (e) { r.app = null; }
   try { r.receptor = urlReceptor_(); } catch (e) { r.receptor = ''; }
+  try { r.urlApp = hojaEnlace_(); } catch (e) { r.urlApp = ''; }
   try { r.mails = leerGmail_(); if (r.mails) procesarNuevas_(); } catch (e) { r.mails = 0; }
   r.gmailEstado = String(getConfig_('gmail_estado') || '');
   return JSON.stringify(r);
+}
+// Pestaña "▶ Abrir la app" en la planilla con el enlace directo a la app (para abrirla desde cualquier PC)
+function hojaEnlace_() {
+  let u = '';
+  try { u = String(ScriptApp.getService().getUrl() || ''); } catch (e) { }
+  const rec = urlReceptor_();
+  if (!/\/exec$/.test(u) || (rec && u === rec)) return String(getConfig_('url_app') || '');
+  if (String(getConfig_('url_app') || '') === u && SpreadsheetApp.getActive().getSheetByName('▶ Abrir la app')) return u;
+  setConfig_('url_app', u);
+  const ss = SpreadsheetApp.getActive();
+  let h = ss.getSheetByName('▶ Abrir la app');
+  if (!h) { h = ss.insertSheet('▶ Abrir la app', 0); }
+  h.clear();
+  h.getRange('B2').setFormula('=HYPERLINK("' + u + '";"▶  Abrir Control de Gastos")')
+    .setFontSize(22).setFontWeight('bold').setFontColor('#0b7a5c');
+  h.getRange('B4').setValue('Hacé clic en el enlace de arriba (o Ctrl + clic). Guardalo en favoritos para la próxima vez.').setFontColor('#666666');
+  h.getRange('B5').setValue('Si da error, abrilo en una ventana de incógnito (Ctrl + Shift + N) con tu cuenta: pasa cuando hay varias cuentas de Google abiertas.').setFontColor('#666666');
+  h.getRange('B7').setValue(u).setFontColor('#999999').setFontSize(9);
+  h.setColumnWidth(1, 30); h.setColumnWidth(2, 900); h.setHiddenGridlines(true);
+  try { h.setTabColor('#0b7a5c'); } catch (e) { }
+  return u;
 }
 function infoVersion_(soloCache) {
   const hit = soloCache && CacheService.getScriptCache().get('verRemota');

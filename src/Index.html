@@ -284,7 +284,7 @@ async function cargarExtras(){
   try{
     const r=JSON.parse(await call('extrasCarga'));
     if(r.cot){S.cfg.cot=r.cot;S.cfg.cotFecha=r.cotFecha}S.cfg.cotOk=r.cotOk;
-    if(r.app)S.app=r.app;
+    if(r.app)S.app=r.app;if(r.urlApp)S.urlApp=r.urlApp;
     if(r.receptor)S.avisos.receptor=r.receptor;
     S.avisos.gmailEstado=r.gmailEstado;
     invalidate();if(document.getElementById('modal').hidden)render();
@@ -471,6 +471,7 @@ function pgMon(){const x=PG,el=document.getElementById('pg_md');if(!x||!el)retur
   document.getElementById('pg_dl').textContent='('+sym(mon)+')';
   el.value=String(mon==='USD'?x.mu:r2(x.mu*cot())).replace('.',',');
   document.getElementById('pg_dh').textContent=mon==='USD'?'':'Calculado con el dólar eBROU venta ($ '+NF.format(cot())+'). Corregilo con lo que debitó el banco.'}
+function copiarEnlace(){const u=S.urlApp||S.url;try{navigator.clipboard.writeText(u).then(()=>toast('Enlace copiado'),()=>{prompt('Copiá el enlace:',u)})}catch(e){prompt('Copiá el enlace:',u)}}
 function marcarPagado(id){const x=(S.cfg.agenda||[]).find(a=>a.id===id);if(!x)return;x.pag=true;x.pagF=hoy();guardarAgenda().catch(()=>{});closeModal();render();toast('Marcado como pagado')}
 function registrarPago(id){
   const x=(S.cfg.agenda||[]).find(a=>a.id===id);if(!x)return;
@@ -792,7 +793,15 @@ function vAjustes(){
     const cats={};for(const c of S.cfg.conceptos.filter(c=>c.tipo===t)){(cats[c.cat||'Sin categoría']||(cats[c.cat||'Sin categoría']=[])).push(c)}
     return Object.keys(cats).sort((a,b)=>a.localeCompare(b,'es')).map(cat=>`<div class="catH">${h(cat)}</div>`+sortN(cats[cat]).map(c=>`<div class="row" onclick="openConcepto(${js(c.tipo)},${js(c.n)})"><div class="mid"><div class="t1">${h(c.n)}</div></div><span class="mu xs">${uso[c.tipo+'|'+c.n]||0} mov.</span></div>`).join('')).join('');
   };
+  const ua=S.urlApp||(/\/exec$/.test(S.url||'')?S.url:'');
   return `<div class="grid2">
+  <div class="card"><h2>Abrir la app en otra PC o celular</h2>
+   ${ua?`<p class="sm mu" style="margin-top:0">Este es el enlace de tu app. Mandátelo y guardalo en favoritos, o abrí tu planilla de Google Sheets: la primera pestaña, <b>“▶ Abrir la app”</b>, tiene el mismo enlace.</p>
+   <input type="text" readonly value="${h(ua)}" onclick="this.select()" style="width:100%;font-size:12px">
+   <div class="btns" style="margin-top:8px"><button class="btn pri" onclick="copiarEnlace()">Copiar enlace</button>
+    <a class="btn" style="text-decoration:none" href="mailto:?subject=${encodeURIComponent('Control de Gastos')}&body=${encodeURIComponent(ua)}" target="_blank">Enviármelo por mail</a>
+    <a class="btn" style="text-decoration:none" href="https://wa.me/?text=${encodeURIComponent('Control de Gastos: '+ua)}" target="_blank">WhatsApp</a></div>`
+   :`<p class="sm mu" style="margin-top:0">Buscando el enlace…</p>`}</div>
   <div class="card"><h2>Saldos de las cuentas</h2>
    <p class="sm mu" style="margin-top:0">Poné lo que tenés hoy en cada cuenta y lo que debés hoy en cada tarjeta. La app ajusta el punto de partida sin tocar tu historial.</p>
    <button class="btn pri" onclick="fijarSaldos()">Fijar saldos de hoy</button></div>
