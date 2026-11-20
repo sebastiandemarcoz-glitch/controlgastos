@@ -876,6 +876,35 @@ function vClasificar(){
   </div>`;
 }
 function canalIco(a){const c=(String(a||'').match(/^(APP|SMS|MAIL)\|/)||[])[1]||'APP';return c==='MAIL'?'✉️':c==='SMS'?'💬':'🔔'}
+function openExcluir(id){
+  const n=S.notifs.pend.find(x=>x.id===id);if(!n)return;
+  const can=(String(n.app).match(/^(APP|SMS|MAIL)\|/)||[])[1]||'APP',de=sinCanal(n.app);
+  const esNum=can==='SMS'&&/\d{3,}/.test(de);
+  const palabra=(n.titulo&&n.titulo.length<40?n.titulo:'')||String(n.texto||'').split(/[.,:;\n]/)[0].slice(0,40);
+  modal(`<h3>No volver a mostrar avisos como este</h3>
+   <p class="xs mu" style="white-space:pre-wrap;margin-top:0">${h(String(n.texto||'').slice(0,240))}</p>
+   ${esNum?`<label class="fld" style="display:block"><input type="radio" name="ex_t" value="num" checked> Todos los SMS del número <b>${h(de)}</b></label>`:''}
+   ${!esNum&&de&&can!=='SMS'?`<label class="fld" style="display:block"><input type="radio" name="ex_t" value="de"${esNum?'':' checked'}> Todos los avisos de <b>${h(de)}</b> <span class="xs mu">(${can==='MAIL'?'remitente del mail':'app'})</span></label>`:''}
+   <label class="fld" style="display:block"><input type="radio" name="ex_t" value="pal"${esNum||(de&&can!=='SMS')?'':' checked'}> Los que contengan:
+     <input type="text" id="ex_p" value="${h(palabra)}" onfocus="document.querySelector('input[name=ex_t][value=pal]').checked=true" style="margin-top:4px"></label>
+   <p class="xs mu">Se aplica a los que ya están esperando y a los que lleguen. Lo podés cambiar en Ajustes → Avisos.</p>
+   <div class="btns"><button class="btn" onclick="closeModal()">Cancelar</button><button class="btn pri" onclick="confirmarExcluir(${js(id)})">Excluir</button></div>`)}
+function confirmarExcluir(id){
+  const n=S.notifs.pend.find(x=>x.id===id);if(!n)return;
+  const t=(document.querySelector('input[name=ex_t]:checked')||{}).value;
+  let v=t==='num'||t==='de'?sinCanal(n.app):(document.getElementById('ex_p').value||'').trim();
+  if(!v){toast('Escribí la palabra');return}
+  const L=String(S.cfg.excluir||'').split('\n').map(x=>x.trim()).filter(Boolean);
+  if(!L.some(x=>x.toLowerCase()===v.toLowerCase()))L.push(v);
+  closeModal();guardarExcluir(L.join('\n'))}
+async function guardarExcluir(txt){
+  try{const r=JSON.parse(await call('guardarExcluir',txt));S.cfg.excluir=r.lista.join('\n');
+    const pasa=x=>!excluye(x,r.lista);const antes=S.notifs.pend.length;S.notifs.pend=S.notifs.pend.filter(pasa);
+    render();toast('Guardado'+(antes-S.notifs.pend.length?' · quité '+(antes-S.notifs.pend.length)+' de Por clasificar':''))}
+  catch(e){toast('No pude guardar: '+(e.message||e))}}
+function excluye(n,L){ // misma regla que el servidor
+  const de=sinCanal(n.app),tx=norm(de+' \n '+(n.titulo||'')+' \n '+(n.texto||'')),dd=de.replace(/\D/g,'');
+  return L.some(e=>{if(/^[\d\s+()-]+$/.test(e)){const d=e.replace(/\D/g,'').replace(/^0+/,'');return d.length>=3&&dd&&dd.slice(-d.length)===d}return tx.includes(norm(e))})}
 function sinCanal(a){return String(a||'').replace(/^(APP|SMS|MAIL)\|/,'')}
 function cardNotif(n){
   const i=n.id,t=['G','I','T'].includes(n.tipo)?n.tipo:'G';
@@ -899,7 +928,7 @@ function cardNotif(n){
     <div class="fld nc_nw"${t==='G'?'':' hidden'}><label>Cuotas</label><input type="number" class="nc_n" min="1" max="60" value="${n.cuotas||1}"></div></div>
    <div class="fld"><label><input type="checkbox" class="nc_rk" checked> Recordar: cuando diga <input type="text" class="nc_pk" value="${h(n.comercio)}" style="width:auto;display:inline-block;padding:3px 6px"> usar este concepto</label></div>
    <div class="fld"><label><input type="checkbox" class="nc_rc"${n.cuenta?'':' checked'}> Recordar la cuenta para ${n.digitos?`la tarjeta terminada en <b>${h(n.digitos)}</b>`:`los avisos de <b>${h(sinCanal(n.app)||'esta app')}</b>`}</label></div>
-   <div class="btns" style="justify-content:space-between"><button class="btn dan" onclick="estadoNotif(${js(i)},'descartada')">Descartar</button>
+   <div class="btns" style="justify-content:space-between"><span class="btns"><button class="btn dan" onclick="estadoNotif(${js(i)},'descartada')">Descartar</button><button class="btn" onclick="openExcluir(${js(i)})" title="No volver a mostrar avisos como este">🚫 Excluir</button></span>
     <button class="btn pri" onclick="asignar(${js(i)})">Guardar</button></div>
   </div>`;
 }
@@ -1492,6 +1521,10 @@ function vNotifCfg(){
   const link=AV.receptor?'intent://config?u='+encodeURIComponent(AV.receptor)+'&k='+encodeURIComponent(S.token)+'#Intent;scheme=cgavisos;package=uy.cg.avisos;end':'';
   return `<div class="card" style="margin-top:12px"><h2>Avisos de gastos</h2>
    <p class="sm" style="margin-top:0">La app se entera sola de tus gastos por <b>mail</b>, <b>SMS</b> y <b>notificaciones</b> de las apps de los bancos. Asigna las que reconoce y deja el resto en <b>Por clasificar</b>. Si el mismo gasto llega por dos medios, queda uno solo.</p>
+   <div class="catH">Avisos que no quiero ver</div>
+   <div class="fld"><label>Una por línea: una <b>palabra</b> (se busca en el texto, el título y el remitente) o un <b>número</b> de quien manda el SMS.</label>
+    <textarea id="av_excl" rows="4" placeholder="Ej.:&#10;promoción&#10;código de verificación&#10;1515" style="width:100%">${h(S.cfg.excluir||'')}</textarea></div>
+   <div class="btns" style="margin-bottom:12px"><button class="btn sm pri" onclick="guardarExcluir(document.getElementById('av_excl').value)">Guardar exclusiones</button></div>
    <div class="catH">1 · Mails (Gmail)</div>
    <div class="fld"><label><input type="checkbox"${AV.gmail?' checked':''} onchange="activarMail(this.checked)"> Leer los mails de aviso de mis bancos</label></div>
    ${AV.gmail?`<div class="xs ${/error/.test(AV.gmailEstado)?'neg':'mu'}">${/error/.test(AV.gmailEstado)?'No pude leer Gmail: '+h(AV.gmailEstado.replace(/^error: /,''))+'. Abrí la app de nuevo y aceptá el permiso de Gmail que te pide Google.':'Último control: '+h((AV.gmailEstado||'todavía no').replace(/^ok /,''))}</div>`:''}

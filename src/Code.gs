@@ -10,7 +10,7 @@
  *                  las notificaciones (exige la clave que muestra la app en Ajustes).
  */
 
-const VERSION_APP = '5.6.0';
+const VERSION_APP = '5.6.1';
 const REPO = 'sebastiandemarcoz-glitch/controlgastos';   // de acá se bajan las actualizaciones
 const RAW = 'https://raw.githubusercontent.com/' + REPO + '/main/app/';
 
@@ -215,6 +215,7 @@ function leerCfg_() {
   });
   cfg.preguntarCuotas = getConfig_('preguntar_cuotas') || 'tc';
   cfg.anclas = jsonCfg_('anclas', {});
+  cfg.excluir = String(getConfig_('excluir') || '');
   cfg.agenda = jsonCfg_('agenda', []);
   return cfg;
 }
@@ -393,7 +394,7 @@ function procesarNuevas_() {
   if (!data.some(function (r) { return r[5] === 'nueva'; })) return 0;
   return withLock_(function () {
     const d2 = s.getRange(2, 1, s.getLastRow() - 1, w).getValues();
-    const cfg = leerCfg_(), reglas = leerReglas_(), preg = getConfig_('preguntar_cuotas');
+    const cfg = leerCfg_(), reglas = leerReglas_(), preg = getConfig_('preguntar_cuotas'), excl = listaExcluir_();
     let k = 0;
     d2.forEach(function (r, i) {
       if (r[5] !== 'nueva') return;
@@ -405,6 +406,7 @@ function procesarNuevas_() {
         if (q[5] !== 'duplicada' && String(q[2]) === String(r[2]) && String(q[3]) === String(r[3]) && String(q[4]) === String(r[4]) &&
             q[1] instanceof Date && Math.abs(t0 - q[1].getTime()) < 600000) { r[5] = 'duplicada'; return; }
       }
+      if (excluida_(r, excl)) { d2[i] = [r[0], r[1], r[2], r[3], r[4], 'excluida', '', '', '', '', '', '', '', '']; return; }
       if (/PRUEBA GASTOS AVISOS/i.test(String(r[4]))) { d2[i] = [r[0], r[1], r[2], r[3], r[4], 'prueba', '', '', '', '', '', '', '', '']; return; }
       const p = parseNotif_(sinCanal_(r[2]), String(r[3]), String(r[4]));
       // el mismo gasto que ya llegó por otro medio (notificación, SMS o mail)
@@ -582,7 +584,7 @@ function notifs_() {
   all.forEach(function (x) { if (x.estado === 'pendiente' || x.pregunta === 'preguntar') { const p = parseNotif_(sinCanal_(x.app), x.titulo, x.texto); x.digitos = p.digitos; x.cuotas = p.cuotas; } });
   const pend = all.filter(function (x) { return x.estado === 'pendiente'; });
   const cuotas = all.filter(function (x) { return x.estado === 'asignada' && x.pregunta === 'preguntar'; });
-  const rec = all.filter(function (x) { return x.estado !== 'pendiente' && x.estado !== 'descartada' && x.estado !== 'nueva'; }).slice(-40).reverse();
+  const rec = all.filter(function (x) { return x.estado !== 'pendiente' && x.estado !== 'descartada' && x.estado !== 'nueva' && x.estado !== 'excluida'; }).slice(-40).reverse();
   return { pend: pend, rec: rec, cuotas: cuotas };
 }
 function setNotif_(id, cambios) {
@@ -763,6 +765,40 @@ function borrarNotif(id) {
     const ids = s.getRange(2, 1, n - 1, 1).getValues();
     for (let i = ids.length - 1; i >= 0; i--) if (String(ids[i][0]) === id) s.deleteRow(i + 2);
     return 'ok';
+  });
+}
+// ---- Avisos a excluir: palabras (en el título, el texto o el remitente) o números de quien manda el SMS ----
+function sinTildes_(t) { return String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
+function listaExcluir_() {
+  return String(getConfig_('excluir') || '').split(/\n/).map(function (x) { return x.trim(); }).filter(String);
+}
+function excluida_(r, lista) {
+  if (!lista || !lista.length) return false;
+  const de = sinCanal_(r[2]), txt = sinTildes_(de + ' \n ' + r[3] + ' \n ' + r[4]);
+  const dDe = String(de).replace(/\D/g, '');
+  for (let i = 0; i < lista.length; i++) {
+    const e = lista[i];
+    if (/^[\d\s+()-]+$/.test(e)) {           // es un número: se compara con el remitente
+      const d = e.replace(/\D/g, '').replace(/^0+/, '');
+      if (d.length >= 3 && dDe && dDe.slice(-d.length) === d) return true;
+      continue;
+    }
+    if (txt.indexOf(sinTildes_(e)) > -1) return true;
+  }
+  return false;
+}
+function guardarExcluir(texto) {
+  dueno_();
+  return withLock_(function () {
+    const lista = String(texto || '').split(/\n/).map(function (x) { return x.trim(); }).filter(String);
+    setConfig_('excluir', lista.join('\n'));
+    // saca de "Por clasificar" lo que ya estaba esperando y coincide
+    const s = sh_('Notificaciones'), n = s.getLastRow(); let k = 0;
+    if (n >= 2) {
+      const w = HDR.Notificaciones.length, d = s.getRange(2, 1, n - 1, w).getValues();
+      d.forEach(function (r, i) { if ((r[5] === 'pendiente' || r[5] === 'nueva') && !r[11] && excluida_(r, lista)) { s.getRange(i + 2, 6).setValue('excluida'); k++; } });
+    }
+    return JSON.stringify({ lista: lista, quitadas: k });
   });
 }
 function estadoNotif(id, estado) {
@@ -953,7 +989,7 @@ var API_ = {
   autoActualizarPermitido: autoActualizarPermitido, anotarActualizacion: anotarActualizacion,
   getData: getData, extrasCarga: extrasCarga, saveMov: saveMov, deleteMov: deleteMov, deleteMovs: deleteMovs,
   saveCfg: saveCfg, importMovs: importMovs, borrarTodo: borrarTodo, asignarNotif: asignarNotif, estadoNotif: estadoNotif,
-  borrarNotif: borrarNotif, saveReglas: saveReglas, probarNotif: probarNotif, reprocesar: reprocesar, cuotasNotif: cuotasNotif,
+  borrarNotif: borrarNotif, guardarExcluir: guardarExcluir, saveReglas: saveReglas, probarNotif: probarNotif, reprocesar: reprocesar, cuotasNotif: cuotasNotif,
   saveFijos: saveFijos, guardarConciliacion: guardarConciliacion, estadoDif: estadoDif, setConfig: setConfig,
   saveExtras: saveExtras, activarGmail: activarGmail, guardarUrlReceptor: guardarUrlReceptor, probarReceptor: probarReceptor,
   buscarActualizacion: buscarActualizacion, actualizarApp: actualizarApp, autorizar: autorizar
