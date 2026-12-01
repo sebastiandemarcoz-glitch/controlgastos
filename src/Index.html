@@ -1309,8 +1309,57 @@ function fechaTok(s,refY,refM){
   return y+'-'+p2(mo)+'-'+p2(d);
 }
 function formatoEC(txt){const m=txt.match(/cuenta:?\s*(\d{5,})/i)||txt.match(/\b(\d{6,})-\d\b/);return m?m[1]:'x'}
+function esCuentaBanco(txt){ // estado de caja de ahorro / cuenta corriente (no de tarjeta)
+  // marcas que solo tienen los estados de tarjeta (los de la caja de ahorro pueden nombrar la tarjeta al pagarla)
+  if(/pago m[ií]nimo|saldo contado|l[ií]mite de (cr[eé]dito|compras?)|fecha de cierre|vencimiento actual|total a pagar/i.test(txt))return false;
+  return /caja de ahorros?|cuenta de ahorros?|cuenta corriente|ahorro|saldo anterior|saldo inicial|d[eé]bitos?.{0,40}cr[eé]ditos?/i.test(txt)}
+function parseCuenta(lines,txt,fname){
+  const aF=m=>{let y=+m[3];if(y<100)y+=2000;return y+'-'+p2(m[2])+'-'+p2(m[1])};
+  const per=txt.match(/(\d{1,2})\/(\d{1,2})\/(\d{2,4})\s*(?:al|a|-|–|hasta)\s*(\d{1,2})\/(\d{1,2})\/(\d{2,4})/i);
+  let pD=per?aF(per.slice(0,4)):'',pH=per?aF([0,per[4],per[5],per[6]]):'';
+  const refY=pH?+pH.slice(0,4):+hoy().slice(0,4),refM=pH?+pH.slice(5,7):+hoy().slice(5,7);
+  const cab=lines.slice(0,30).map(l=>l.items.map(i=>i.s).join(' ')).join(' ');
+  const mon=/moneda:?\s*(d[oó]lar|u\$s|usd|us\$)|(?:cuenta|caja|ahorro)[^\n]{0,40}(d[oó]lares|u\$s|usd)|(d[oó]lares|u\$s|usd)[^\n]{0,20}(?:cuenta|caja|ahorro)/i.test(cab)?'USD':'UYU';
+  // columnas Débito / Crédito (por si falta el saldo de alguna línea)
+  let xDeb=null,xCre=null;
+  for(const l of lines){const a=l.items.find(i=>/^d[eé]bitos?$/i.test(i.s.trim())),b=l.items.find(i=>/^cr[eé]ditos?$/i.test(i.s.trim()));if(a&&b){xDeb=a.x+a.w;xCre=b.x+b.w;break}}
+  const items=[];let prev=null,ultimo=null,final=null;
+  for(const l of lines){
+    const linea=l.items.map(i=>i.s).join(' ').replace(/\s+/g,' ').trim();
+    let tk=[];for(const it of l.items){const parts=it.s.split(/\s{2,}/);let x=it.x;for(const q of parts){tk.push({s:q.trim(),x,w:it.w/parts.length});x+=it.w/parts.length}}
+    tk=tk.filter(t=>t.s);
+    const amts=[];let k=tk.length-1;
+    while(k>=0){const q=tk[k].s;if(RX_IMP.test(q)&&/\d/.test(q)){amts.unshift({...tk[k]});k--;continue}if(q==='-'&&amts.length&&!amts[0].neg){amts[0].neg=true;k--;continue}break}
+    if(!amts.length)continue;
+    const val=a=>{let v=parseNum(a.s.replace(/[()]/g,'').replace(/\s/g,''));if(a.neg||/^\(|\)$|-$/.test(a.s)||a.s.trim().startsWith('-'))v=-Math.abs(v);return v};
+    if(/saldo (anterior|inicial)/i.test(linea)){prev=val(amts[amts.length-1]);continue}
+    if(/saldo (final|actual|al\b)/i.test(linea)){final=val(amts[amts.length-1]);continue}
+    let fi=-1,f=null;for(let i=0;i<Math.min(2,k+1);i++){f=fechaTok(tk[i].s,refY,refM);if(f){fi=i;break}}
+    if(!f)continue;
+    const d=tk.slice(fi+1,k+1).map(t=>t.s).join(' ').replace(/\s+/g,' ').trim();
+    if(!d||/^total/i.test(d))continue;
+    let m=null,sal=null;
+    if(amts.length>=2){sal=val(amts[amts.length-1]);
+      const mv=amts.slice(0,-1).map(a=>({a,v:Math.abs(val(a))}));
+      if(prev!=null){const delta=r2(sal-prev);const ok=mv.find(o=>Math.abs(o.v-Math.abs(delta))<0.02);if(ok||mv.length===1)m=-delta}
+      if(m==null){const o=mv[mv.length-1];const r=o.a.x+o.a.w;m=(xDeb!=null&&xCre!=null&&Math.abs(r-xCre)<Math.abs(r-xDeb))?-o.v:o.v}
+    }else{const o=amts[0],r=o.x+o.w,v=Math.abs(val(o));m=(xDeb!=null&&xCre!=null&&Math.abs(r-xCre)<Math.abs(r-xDeb))?-v:(val(o)<0?v:v)}
+    if(!m)continue;
+    if(sal!=null){prev=sal;ultimo=sal}else if(prev!=null){prev=r2(prev-m)}
+    items.push({f,d,m:r2(m),mon,q:'',usar:true,pago:false,tj:''});
+  }
+  const fs=items.map(x=>x.f).sort();
+  if(!pD)pD=fs[0]||'';if(!pH)pH=fs[fs.length-1]||'';
+  const fmtId='CA'+formatoEC(txt),T=palabrasC(txt+' '+fname);
+  const cand=S.cfg.cuentas.filter(c=>!c.arch&&c.mon===mon&&!esTC(c.n)&&!/efectivo/i.test(norm(c.n))&&['brou','bbva','santander','itau','scotiabank','hsbc','oca','prex','heritage','bandes'].some(b=>T.includes(' '+b+' ')&&palabrasC(c.n).includes(' '+b+' ')));
+  let cuenta=cand.length===1?cand[0].n:'';
+  const rec=lsGet('cg_ec_'+fmtId);if(!cuenta&&rec&&acc(rec)&&!esTC(rec))cuenta=rec;
+  const sf=final!=null?final:prev!=null?prev:ultimo;
+  return {tipo:'CA',items,desde:pD,hasta:pH,cuenta,fname,fmt:fmtId,mon,saldo:{F:sf!=null?r2(sf):null},venc:'',cierre:pH};
+}
 function parseEstado(lines,fname){
   const txt=lines.map(l=>l.items.map(i=>i.s).join(' ')).join('\n');
+  if(esCuentaBanco(txt))return parseCuenta(lines,txt,fname);
   // fecha de cierre (se usa para cargos sin fecha, como seguros)
   let cierre=null;
   const mc=txt.match(/fecha de cierre:?\s*(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/i)||txt.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/);
@@ -1373,7 +1422,7 @@ function parseEstado(lines,fname){
   const cand=S.cfg.cuentas.filter(c=>!c.arch&&c.mon==='UYU'&&/^tc\b|tarjeta|cr[eé]dito|visa|master/i.test(norm(c.n))&&['brou','bbva','santander','itau','scotiabank','hsbc','oca','prex'].some(b=>T.includes(' '+b+' ')&&palabrasC(c.n).includes(' '+b+' ')));
   const fmtId=formatoEC(txt);
   let cuenta=cand.length===1?cand[0].n:'';
-  const recordada=lsGet('cg_ec_'+fmtId);if(!cuenta&&recordada&&acc(recordada))cuenta=recordada;
+  const recordada=lsGet('cg_ec_'+fmtId);if(!cuenta&&recordada&&acc(recordada)&&esTC(recordada))cuenta=recordada;
   // período: del día siguiente al cierre anterior hasta el cierre
   const desde=cierre?addDias(addMeses(cierre,-1),1):(fs[0]||'');
   // saldo a pagar (contado) y vencimiento
@@ -1391,21 +1440,25 @@ function parseEstado(lines,fname){
 }
 function renderEC(){
   const E=EC;
-  const accO=S.cfg.cuentas.filter(c=>!c.arch&&c.mon==='UYU').map(c=>`<option value="${h(c.n)}"${c.n===E.cuenta?' selected':''}>${h(c.n)}</option>`).join('');
+  const CA=E.tipo==='CA';
+  const accO=S.cfg.cuentas.filter(c=>!c.arch&&(CA?(c.mon===E.mon&&!esTC(c.n)):c.mon==='UYU')).map(c=>`<option value="${h(c.n)}"${c.n===E.cuenta?' selected':''}>${h(c.n)}</option>`).join('');
   const usados=E.items.filter(x=>x.usar);
   const tot=m=>usados.filter(x=>x.mon===m).reduce((s,x)=>s+x.m,0);
   modal(`<h3>Estado de cuenta: ${h(E.fname)}</h3>
-   <div class="fld"><label>Tarjeta (cuenta en pesos; los dólares van a su cuenta “hermana” en dólares)</label><select id="ec_c" onchange="EC.cuenta=this.value"><option value="">— elegir —</option>${accO}</select></div>
+   ${CA?`<div class="chip" style="margin-bottom:8px">Estado de cuenta bancaria (caja de ahorro) · ${E.mon==='USD'?'dólares':'pesos'}</div>`:''}
+   <div class="fld"><label>${CA?'Cuenta del banco':'Tarjeta (cuenta en pesos; los dólares van a su cuenta “hermana” en dólares)'}</label><select id="ec_c" onchange="EC.cuenta=this.value"><option value="">— elegir —</option>${accO}</select></div>
    <div class="fld2"><div class="fld"><label>Desde</label><input type="date" id="ec_d" value="${E.desde}" onchange="EC.desde=this.value"></div><div class="fld"><label>Hasta</label><input type="date" id="ec_h" value="${E.hasta}" onchange="EC.hasta=this.value"></div></div>
+   ${CA?`<div class="fld"><label>Saldo final del estado (${sym(E.mon)})</label><input type="text" inputmode="decimal" id="ec_sf" value="${E.saldo&&E.saldo.F!=null?String(E.saldo.F).replace('.',','):''}" placeholder="0,00"></div>
+   <p class="xs mu" style="margin-top:-4px">La cuenta queda con este saldo al día “Hasta” y desde ahí suma solo lo posterior. Positivo = Débito, negativo = Crédito en la columna Importe de abajo.</p>`:`
    <div class="fld3" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">
     <div class="fld"><label>Saldo a pagar $</label><input type="text" inputmode="decimal" id="ec_su" value="${E.saldo&&E.saldo.UYU!=null?String(E.saldo.UYU).replace('.',','):''}" placeholder="0,00"></div>
     <div class="fld"><label>Saldo a pagar U$S</label><input type="text" inputmode="decimal" id="ec_sd" value="${E.saldo&&E.saldo.USD!=null?String(E.saldo.USD).replace('.',','):''}" placeholder="0,00"></div>
     <div class="fld"><label>Vencimiento</label><input type="date" id="ec_v" value="${h(E.venc||'')}"></div></div>
-   <p class="xs mu" style="margin-top:-4px">Con el saldo a pagar, la tarjeta queda con esa deuda al día “Hasta” (cierre) y desde ahí suma solo lo posterior. El pago va a la agenda con recordatorio el día del vencimiento.</p>
+   <p class="xs mu" style="margin-top:-4px">Con el saldo a pagar, la tarjeta queda con esa deuda al día “Hasta” (cierre) y desde ahí suma solo lo posterior. El pago va a la agenda con recordatorio el día del vencimiento.</p>`}
    <div class="sm" style="margin-bottom:6px"><b>${E.items.length}</b> líneas leídas · se van a comparar <b>${usados.length}</b> · Total $ <span class="num">${NF.format(tot('UYU'))}</span> · U$S <span class="num">${NF.format(tot('USD'))}</span></div>
    <div style="max-height:40vh;overflow:auto;border:1px solid var(--ln);border-radius:10px"><table class="pv"><tr><th></th><th>Fecha</th><th>Descripción</th><th>Cuota</th><th style="text-align:right">Importe</th></tr>
    ${E.items.map((x,i)=>`<tr><td><input type="checkbox"${x.usar?' checked':''} onchange="EC.items[${i}].usar=this.checked"></td><td>${x.f.slice(8)}/${x.f.slice(5,7)}</td><td title="${h(x.d)}">${h(x.d)}${x.pago?' <span class="chip">pago</span>':''}${x.tj&&E.items.some(y=>y.tj&&y.tj!==x.tj)?' <span class="chip" style="background:var(--bg);color:var(--mu)">'+h(x.tj.split(' ')[0])+'</span>':''}</td><td>${h(x.q)}</td><td class="num" style="text-align:right">${sym(x.mon)} ${NF.format(x.m)}</td></tr>`).join('')}</table></div>
-   <p class="xs mu">Los pagos de la tarjeta vienen sin marcar porque ya son transferencias. Revisá que las líneas y los importes estén bien antes de seguir.</p>
+   <p class="xs mu">${CA?'Débitos en positivo y créditos en negativo.':'Los pagos de la tarjeta vienen sin marcar porque ya son transferencias.'} Revisá que las líneas y los importes estén bien antes de seguir.</p>
    <div class="btns" style="justify-content:flex-end"><button class="btn" onclick="closeModal()">Cancelar</button><button class="btn pri" onclick="conciliar()">Conciliar</button></div>`);
 }
 function valorEn(x,acct){ // positivo = cargo en la tarjeta
@@ -1418,10 +1471,11 @@ function valorEn(x,acct){ // positivo = cargo en la tarjeta
 function dias(a,b){return Math.abs((new Date(a+'T12:00')-new Date(b+'T12:00'))/864e5)}
 function conciliar(){
   const E=EC;E.cuenta=document.getElementById('ec_c').value;if(E.cuenta)lsSet('cg_ec_'+E.fmt,E.cuenta);E.desde=document.getElementById('ec_d').value;E.hasta=document.getElementById('ec_h').value;
-  if(!E.cuenta){toast('Elegí la tarjeta');return}
+  if(!E.cuenta){toast(E.tipo==='CA'?'Elegí la cuenta':'Elegí la tarjeta');return}
+  if(E.tipo==='CA'){const t=(document.getElementById('ec_sf')||{}).value||'';E.sF=t.trim()===''?null:parseNum(t)}
   const vv=id=>{const t=(document.getElementById(id)||{}).value||'';return t.trim()===''?null:Math.abs(parseNum(t))};
   E.sU=vv('ec_su');E.sD=vv('ec_sd');E.venc=(document.getElementById('ec_v')||{}).value||'';
-  const A=acc(E.cuenta),B=(()=>{const base=n=>palabrasC(n).replace(/ (pesos|dolares|uyu|usd|u s) /g,' ').trim();return S.cfg.cuentas.find(c=>c.mon==='USD'&&base(c.n)===base(A.n))})();
+  const A=acc(E.cuenta),B=E.tipo==='CA'?null:(()=>{const base=n=>palabrasC(n).replace(/ (pesos|dolares|uyu|usd|u s) /g,' ').trim();return S.cfg.cuentas.find(c=>c.mon==='USD'&&base(c.n)===base(A.n))})();
   const ec='ec'+hash(E.cuenta+'|'+E.desde+'|'+E.hasta);
   const lin=E.items.filter(x=>x.usar).map((x,i)=>({...x,i,acct:x.mon==='USD'?(B?B.n:A.n):A.n}));
   const ini=addDias(E.desde,-10),fin=addDias(E.hasta,10);
@@ -1448,19 +1502,20 @@ function conciliar(){
   for(const c of cands)if(!usado.has(c)&&c.x.f>=E.desde&&c.x.f<=E.hasta&&!c.x.cc&&!(/^z/.test(c.x.id)&&c.x.f.endsWith('-01')))difs.push({tipo:'falta_estado',f:c.x.f,d:c.x.d||c.x.k||titulo(c.x),m:c.v,mon:monOf(c.a),mov:c.x.id,q:c.x.q||'',c:c.a});
   const n={falta_app:0,falta_estado:0,importe:0};difs.forEach(d=>n[d.tipo]++);
   E.res={ec,match,difs,A:A.n,B:B?B.n:''};
-  const AN=S.cfg.anclas||{},nuevo=E.sU!=null&&E.hasta&&(!AN[A.n]||AN[A.n].f<=E.hasta);
+  const AN=S.cfg.anclas||{},nuevo=(E.tipo==='CA'?E.sF!=null:E.sU!=null)&&E.hasta&&(!AN[A.n]||AN[A.n].f<=E.hasta);
   modal(`<h3>Resultado de la conciliación</h3>
    <div class="kv"><span>Coinciden</span><b class="pos">${match.length}</b></div>
    <div class="kv"><span>En el estado y no en la app</span><b>${n.falta_app}</b></div>
    <div class="kv"><span>En la app y no en el estado</span><b>${n.falta_estado}</b></div>
    <div class="kv"><span>Importe distinto</span><b>${n.importe}</b></div>
    <p class="sm mu">Las coincidencias quedan marcadas como conciliadas. Las diferencias van a <b>Por clasificar</b> para que apruebes o rechaces cada una.</p>
-   ${E.sU!=null?(nuevo?`<p class="sm">Al ${fFecha(E.hasta)} la tarjeta queda con una deuda de <b class="num">${fmt(E.sU,'UYU')}</b>${B&&E.sD?` y <b class="num">${fmt(E.sD,'USD')}</b>`:''}. Desde ese día suma solo lo posterior, así que aprobar diferencias de este estado no cambia el saldo.${E.venc&&E.venc>=hoy()&&(E.sU>0||E.sD>0)?` El pago queda en la agenda para el <b>${fFecha(E.venc)}</b>.`:''}</p>`:`<p class="sm mu">Ya hay un estado más nuevo cargado para esta tarjeta: este no cambia el saldo ni la agenda.</p>`):''}
+   ${E.tipo==='CA'?(E.sF!=null?(nuevo?`<p class="sm">Al ${fFecha(E.hasta)} <b>${h(A.n)}</b> queda con un saldo de <b class="num">${fmt(E.sF,A.mon)}</b>. Desde ese día suma solo lo posterior.</p>`:`<p class="sm mu">Ya hay un estado más nuevo cargado para esta cuenta: este no cambia el saldo.</p>`):''):E.sU!=null?(nuevo?`<p class="sm">Al ${fFecha(E.hasta)} la tarjeta queda con una deuda de <b class="num">${fmt(E.sU,'UYU')}</b>${B&&E.sD?` y <b class="num">${fmt(E.sD,'USD')}</b>`:''}. Desde ese día suma solo lo posterior, así que aprobar diferencias de este estado no cambia el saldo.${E.venc&&E.venc>=hoy()&&(E.sU>0||E.sD>0)?` El pago queda en la agenda para el <b>${fFecha(E.venc)}</b>.`:''}</p>`:`<p class="sm mu">Ya hay un estado más nuevo cargado para esta tarjeta: este no cambia el saldo ni la agenda.</p>`):''}
    <div class="btns" style="justify-content:flex-end"><button class="btn" onclick="renderEC()">‹ Volver</button><button class="btn pri" id="btnEC" onclick="guardarEC()">Guardar</button></div>`);
 }
 function fFecha(f){return f?f.slice(8,10)+'/'+f.slice(5,7)+'/'+f.slice(0,4):''}
 function aplicarCierre(E){
   const R=E.res,AN=S.cfg.anclas||(S.cfg.anclas={});
+  if(E.tipo==='CA'){if(E.sF==null||!E.hasta||(AN[R.A]&&AN[R.A].f>E.hasta))return;AN[R.A]={f:E.hasta,s:r2(E.sF)};guardarAnclas().catch(()=>{});invalidate();return}
   if(E.sU==null||!E.hasta)return;
   if(AN[R.A]&&AN[R.A].f>E.hasta)return;      // estado viejo: no toca nada
   AN[R.A]={f:E.hasta,s:-r2(E.sU)};
