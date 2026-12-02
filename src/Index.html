@@ -1231,6 +1231,11 @@ function cardDif(d){
     cuerpo=`<div class="fld2"><div class="fld"><label>Tipo</label><select class="df_t" onchange="difTipo(${js(d.id)},this.value)"><option value="G"${t==='G'?' selected':''}>Gasto</option><option value="I"${t==='I'?' selected':''}>Ingreso / devolución</option></select></div>
       <div class="fld"><label>Concepto</label><select class="df_k">${optsConcepto(t,sug)}</select></div></div>
       ${qq[1]>1&&qq[0]<qq[1]?`<div class="fld"><label><input type="checkbox" class="df_q" checked> Crear también las cuotas siguientes (${qq[0]+1} a ${qq[1]})</label></div>`:''}`;
+    const cs=candidatosDif(d);
+    if(cs.length)cuerpo=`<div class="sm" style="margin:2px 0 6px"><b>¿Ya está cargado?</b> <span class="xs mu">Movimientos de ${h(d.c)} sin conciliar entre el ${fFecha(addDias(fechaDif(d),-10)).slice(0,5)} y el ${fFecha(addDias(fechaDif(d),10)).slice(0,5)}:</span></div>
+      ${cs.map(o=>`<div class="kv sm" style="padding:6px 8px;border:1px solid var(--ln);border-radius:8px;margin-bottom:4px;gap:8px"><span>${h(o.x.d||o.x.k||titulo(o.x))}<br><span class="xs mu">${fFecha(o.x.f)} · ${o.dd===0?'mismo día':(o.dd>0?o.dd+' día'+(o.dd>1?'s':'')+' después':(-o.dd)+' día'+(o.dd<-1?'s':'')+' antes')}${o.igual?' · mismo importe':''}</span></span>
+        <span style="text-align:right;white-space:nowrap"><b class="num">${fmt(Math.abs(o.v),mon)}</b><br><button class="btn sm" onclick="vincularDif(${js(d.id)},${js(o.x.id)})">Es este</button></span></div>`).join('')}
+      <div class="xs mu" style="margin-bottom:8px">“Es este” lo marca como conciliado${''} y, si el importe es distinto, lo corrige al del estado. Si no es ninguno, agregalo abajo.</div>`+cuerpo;
     aprobar='Agregar a la app';
   }else if(d.tipo==='falta_estado'){aprobar='Eliminar de la app';rechazar='Mantener'}
   else{cuerpo=`<div class="sm">En la app: <b class="num">${fmt(d.mApp,mon)}</b> · En el estado: <b class="num">${fmt(Math.abs(d.m),mon)}</b></div>`;aprobar='Usar importe del estado';rechazar='Dejar como está'}
@@ -1241,6 +1246,27 @@ function cardDif(d){
 }
 function optsConcepto(t,sel){const cats={};for(const c of S.cfg.conceptos.filter(c=>c.tipo===t))(cats[c.cat||'Sin categoría']||(cats[c.cat||'Sin categoría']=[])).push(c);
   return '<option value="">— elegir concepto —</option>'+Object.keys(cats).sort((a,b)=>a.localeCompare(b,'es')).map(cat=>`<optgroup label="${h(cat)}">${sortN(cats[cat]).map(c=>`<option value="${h(c.n)}"${c.n===sel?' selected':''}>${h(c.n)}</option>`).join('')}</optgroup>`).join('')}
+function fechaDif(d){const q=(d.q||'').split('/').map(Number);return q[1]>1&&q[0]>1?addMeses(d.f,q[0]-1):d.f} // las cuotas caen un mes después cada una
+function candidatosDif(d){
+  const out=[],fd=fechaDif(d);
+  for(const x of S.movs){if(x.cc)continue;const v=valorEn(x,d.c);if(!v||Math.sign(v)!==Math.sign(d.m))continue;
+    const dd=Math.round((new Date(x.f+'T12:00')-new Date(fd+'T12:00'))/864e5);if(Math.abs(dd)>10)continue;
+    const igual=Math.abs(Math.abs(v)-Math.abs(d.m))<0.011,rel=Math.abs(Math.abs(v)-Math.abs(d.m))/Math.abs(d.m);
+    const pal=palabrasC(d.d).split(' ').filter(w=>w.length>3),comun=pal.some(w=>palabrasC((x.d||'')+' '+(x.k||'')).includes(' '+w+' '));
+    if(!igual&&rel>0.3&&!comun)continue;   // importe muy distinto y nada en común: no es candidato
+    out.push({x,v,dd,igual,sc:(igual?0:1+rel*5)+Math.abs(dd)/10-(comun?0.5:0)})}
+  return out.sort((a,b)=>a.sc-b.sc).slice(0,5)}
+function vincularDif(id,movId){
+  const d=S.difs.find(x=>x.id===id),mv=S.movs.find(x=>x.id===movId);if(!d||!mv)return;
+  mv.cc=d.ec;
+  if(Math.abs(Math.abs(valorEn(mv,d.c))-Math.abs(d.m))>0.011){if(mv.t==='T'&&mv.c2===d.c&&mv.m2!=null)mv.m2=r2(Math.abs(d.m));else mv.m=r2(Math.abs(d.m))}
+  op('saveMov',JSON.stringify(mv)).catch(()=>{});
+  // si ese movimiento figuraba como "está en la app y no en el estado", ya no hace falta
+  const otras=S.difs.filter(x=>x.tipo==='falta_estado'&&x.mov===movId);
+  otras.forEach(o=>op('estadoDif',o.id,'rechazada').catch(()=>{}));
+  S.difs=S.difs.filter(x=>x.id!==id&&!otras.includes(x));
+  op('estadoDif',id,'aprobada').catch(()=>{});
+  invalidate();render();toast('Conciliado con el movimiento de la app')}
 function difTipo(id,t){document.querySelector('#df_'+id+' .df_k').innerHTML=optsConcepto(t,conceptoPorReglas(S.difs.find(x=>x.id===id).d,t))}
 function palabrasC(s){return ' '+norm(s).replace(/[^a-z0-9]+/g,' ').trim()+' '}
 function conceptoPorReglas(txt,t){
@@ -1482,21 +1508,21 @@ function conciliar(){
   const cands=S.movs.filter(x=>x.f>=ini&&x.f<=fin&&(!x.cc||x.cc===ec)).flatMap(x=>[A.n,B&&B.n].filter(Boolean).map(a=>({x,a,v:valorEn(x,a)})).filter(o=>o.v));
   const usado=new Set(),match=[],difs=[];
   const esperado=l=>{const q=(l.q||'').split('/').map(Number);return q[1]>1&&q[0]>1?addMeses(l.f,q[0]-1):l.f};
-  // 1) mismo importe y fecha cercana
+  // 1) mismo importe y MISMO DÍA (los movimientos vienen de la notificación del día de la compra)
   for(const l of lin){let best=null;
     for(const c of cands){if(usado.has(c)||c.a!==l.acct||Math.abs(c.v-l.m)>0.011)continue;
       let dd=Math.min(dias(c.x.f,l.f),dias(c.x.f,esperado(l)));
       // movimientos importados de ZetaCuentas sin día (fecha 1 del mes): alcanza con que sea el mismo mes
       if(/^z/.test(c.x.id)&&c.x.f.endsWith('-01')&&(c.x.f.slice(0,7)===l.f.slice(0,7)||c.x.f.slice(0,7)===esperado(l).slice(0,7)))dd=Math.min(dd,9.5);
-      if(dd<=10&&(!best||dd<best.dd))best={c,dd}}
+      if(dd<0.5&&(!best||dd<best.dd))best={c,dd}}
     if(best){usado.add(best.c);l.ok=true;match.push(best.c.x.id)}}
   // 2) misma fecha, importe parecido o mismo comercio
   for(const l of lin){if(l.ok)continue;let best=null;
-    for(const c of cands){if(usado.has(c)||c.a!==l.acct||Math.sign(c.v)!==Math.sign(l.m))continue;const dd=Math.min(dias(c.x.f,l.f),dias(c.x.f,esperado(l)));if(dd>4)continue;
+    for(const c of cands){if(usado.has(c)||c.a!==l.acct||Math.sign(c.v)!==Math.sign(l.m))continue;const dd=Math.min(dias(c.x.f,l.f),dias(c.x.f,esperado(l)));const zm=/^z/.test(c.x.id)&&c.x.f.endsWith('-01');if(dd>=0.5&&!zm)continue;
       const pal=palabrasC(l.d).split(' ').filter(w=>w.length>3),comun=pal.some(w=>palabrasC((c.x.d||'')+' '+(c.x.k||'')).includes(' '+w+' '));
       const imp=/^z/.test(c.x.id)&&c.x.f.endsWith('-01')&&(c.x.f.slice(0,7)===l.f.slice(0,7)||c.x.f.slice(0,7)===esperado(l).slice(0,7));
       if(imp&&Math.abs(c.v-l.m)/Math.abs(l.m)<=0.015){const sc=0.5;if(!best||sc<best.sc)best={c,sc};continue}
-      if(comun||(!l.q&&!c.x.q&&Math.abs(c.v-l.m)/Math.abs(l.m)<=0.10&&dd<=2)){const sc=dd+(comun?0:3);if(!best||sc<best.sc)best={c,sc}}}
+      if(!zm&&(comun||(!l.q&&!c.x.q&&Math.abs(c.v-l.m)/Math.abs(l.m)<=0.10))){const sc=dd+(comun?0:3);if(!best||sc<best.sc)best={c,sc}}}
     if(best){usado.add(best.c);l.ok=true;difs.push({tipo:'importe',f:l.f,d:l.d,m:l.m,mon:l.mon,mov:best.c.x.id,mApp:Math.abs(best.c.v),q:l.q,c:l.acct})}}
   for(const l of lin)if(!l.ok)difs.push({tipo:'falta_app',f:l.f,d:l.d,m:l.m,mon:l.mon,q:l.q,c:l.acct});
   for(const c of cands)if(!usado.has(c)&&c.x.f>=E.desde&&c.x.f<=E.hasta&&!c.x.cc&&!(/^z/.test(c.x.id)&&c.x.f.endsWith('-01')))difs.push({tipo:'falta_estado',f:c.x.f,d:c.x.d||c.x.k||titulo(c.x),m:c.v,mon:monOf(c.a),mov:c.x.id,q:c.x.q||'',c:c.a});
