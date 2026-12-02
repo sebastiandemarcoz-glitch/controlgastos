@@ -1,1 +1,1 @@
-{"version": "5.6.3", "notas": "Conciliación día a día: solo coincide si es el mismo día. Lo que no coincide muestra los movimientos de la app de ±10 días para elegir “Es este” o agregarlo."}
+{"version": "5.7.0", "notas": "El estado de cuenta manda: al conciliar se corrigen los importes y fechas, se agregan las líneas que faltan y se quitan los estimativos que no están en el estado. Lo agregado sin concepto se clasifica en Por clasificar."}

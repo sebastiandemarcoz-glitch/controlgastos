@@ -863,7 +863,11 @@ function vClasificar(){
   const lbl={asignada:'<span class="chip">asignada</span>',descartada:'<span class="chip" style="background:var(--bg);color:var(--mu)">descartada</span>',ignorada:'<span class="chip" style="background:var(--bg);color:var(--mu)">no es gasto</span>',duplicada:'<span class="chip" style="background:var(--bg);color:var(--mu)">ya llegó por otro medio</span>',prueba:'<span class="chip">✓ prueba recibida</span>'};
   const CQ=S.notifs.cuotas.filter(n=>S.movs.some(x=>x.id===n.mov)),D=S.difs;
   const grupos={};D.forEach(d=>(grupos[d.c]||(grupos[d.c]=[])).push(d));
+  const SC=S.movs.filter(x=>(x.t==='G'||x.t==='I')&&!x.k&&x.cc).sort((a,b)=>a.f<b.f?-1:1);
   return `<div class="btns" style="margin-bottom:12px"><button class="btn" onclick="cargarPDF()">📄 Conciliar estado de cuenta (PDF)</button></div>
+  ${SC.length?`<div class="card"><h2>Del estado de cuenta, sin concepto <span class="chip">${SC.length}</span></h2><p class="xs mu" style="margin-top:0">Ya están cargados con el importe del estado; solo falta decir qué son. Al elegir el concepto se recuerda para la próxima.</p>
+   ${SC.map(x=>`<div class="kv sm" id="sc_${h(x.id)}" style="padding:6px 0;border-bottom:1px solid var(--ln);gap:8px;flex-wrap:wrap"><span style="flex:1 1 160px">${h(x.d||'')}<br><span class="xs mu">${fFecha(x.f)} · ${h(x.c)} · <b class="num">${fmt(x.m,monOf(x.c))}</b></span></span>
+     <span style="display:flex;gap:6px;flex:1 1 180px"><select class="sc_k" style="flex:1">${optsConcepto(x.t,'')}</select><button class="btn sm pri" onclick="ponerConcepto(${js(x.id)})">✓</button></span></div>`).join('')}</div>`:''}
   ${CQ.length?`<div class="card"><h2>¿En cuántas cuotas? <span class="chip">${CQ.length}</span></h2><p class="xs mu" style="margin-top:0">Compras que entraron solas por notificación. Si fue en cuotas, se divide en un movimiento por mes.</p>${CQ.map(cardCuotas).join('')}</div>`:''}
   ${D.length?`<div class="catH" style="margin:4px 0 8px">Diferencias con estados de cuenta (${D.length})</div>${D.map(cardDif).join('')}`:''}
   ${P.length?`<div class="catH" style="margin:4px 0 8px">Notificaciones sin asignar (${P.length})</div>`+P.map(cardNotif).join(''):(!CQ.length&&!D.length?`<div class="card empty">No hay nada por clasificar 🎉<br><span class="xs">Acá aparecen las notificaciones que la app no supo asignar, las compras para confirmar cuotas y las diferencias con los estados de cuenta.</span></div>`:'')}
@@ -1267,6 +1271,22 @@ function vincularDif(id,movId){
   S.difs=S.difs.filter(x=>x.id!==id&&!otras.includes(x));
   op('estadoDif',id,'aprobada').catch(()=>{});
   invalidate();render();toast('Conciliado con el movimiento de la app')}
+function ponerConcepto(id){
+  const mv=S.movs.find(x=>x.id===id),k=document.querySelector('#sc_'+id+' .sc_k').value;if(!mv)return;if(!k){toast('Elegí el concepto');return}
+  mv.k=k;op('saveMov',JSON.stringify(mv)).catch(()=>{});
+  // la próxima vez se asigna solo: regla con la primera palabra significativa del comercio
+  // el nombre del comercio (hasta 3 palabras, sin números), así "SUPER EL PINAR" no atrapa a todos los "SUPER ..."
+  const w=palabrasC(mv.d||'').split(' ').filter(x=>x&&!/\d/.test(x)).slice(0,3).join(' ');
+  if(w.length>=4&&!S.reglas.some(r=>r.tipo==='Concepto'&&palabrasC(r.palabra).trim()===w)){S.reglas.push({tipo:'Concepto',palabra:w,valor:k});op('saveReglas',JSON.stringify(S.reglas)).catch(()=>{})}
+  // y a los demás del estado con el mismo comercio
+  S.movs.filter(x=>x!==mv&&!x.k&&x.cc&&x.t===mv.t&&w.length>=4&&palabrasC(x.d||'').includes(' '+w+' ')).forEach(x=>{x.k=k;op('saveMov',JSON.stringify(x)).catch(()=>{})});
+  invalidate();render();toast('Guardado')}
+function conceptoHist(txt,t){ // el concepto que ya usaste para ese comercio
+  const pal=palabrasC(txt).split(' ').filter(w=>w.length>3&&!/^\d+$/.test(w));if(!pal.length)return '';
+  let best=null;
+  for(const x of S.movs){if(x.t!==t||!x.k||!x.d)continue;const W=palabrasC(x.d);const n=pal.filter(w=>W.includes(' '+w+' ')).length;
+    if(n&&(!best||n>best.n||(n===best.n&&x.f>best.f)))best={n,f:x.f,k:x.k}}
+  return best&&best.n>=Math.min(2,pal.length)?best.k:''}
 function difTipo(id,t){document.querySelector('#df_'+id+' .df_k').innerHTML=optsConcepto(t,conceptoPorReglas(S.difs.find(x=>x.id===id).d,t))}
 function palabrasC(s){return ' '+norm(s).replace(/[^a-z0-9]+/g,' ').trim()+' '}
 function conceptoPorReglas(txt,t){
@@ -1524,17 +1544,42 @@ function conciliar(){
       if(imp&&Math.abs(c.v-l.m)/Math.abs(l.m)<=0.015){const sc=0.5;if(!best||sc<best.sc)best={c,sc};continue}
       if(!zm&&(comun||(!l.q&&!c.x.q&&Math.abs(c.v-l.m)/Math.abs(l.m)<=0.10))){const sc=dd+(comun?0:3);if(!best||sc<best.sc)best={c,sc}}}
     if(best){usado.add(best.c);l.ok=true;difs.push({tipo:'importe',f:l.f,d:l.d,m:l.m,mon:l.mon,mov:best.c.x.id,mApp:Math.abs(best.c.v),q:l.q,c:l.acct})}}
-  for(const l of lin)if(!l.ok)difs.push({tipo:'falta_app',f:l.f,d:l.d,m:l.m,mon:l.mon,q:l.q,c:l.acct});
-  for(const c of cands)if(!usado.has(c)&&c.x.f>=E.desde&&c.x.f<=E.hasta&&!c.x.cc&&!(/^z/.test(c.x.id)&&c.x.f.endsWith('-01')))difs.push({tipo:'falta_estado',f:c.x.f,d:c.x.d||c.x.k||titulo(c.x),m:c.v,mon:monOf(c.a),mov:c.x.id,q:c.x.q||'',c:c.a});
-  const n={falta_app:0,falta_estado:0,importe:0};difs.forEach(d=>n[d.tipo]++);
-  E.res={ec,match,difs,A:A.n,B:B?B.n:''};
+  // 3) mismo importe con otra fecha (±10 días): es el mismo gasto, vale la fecha del estado
+  const fixes=[];
+  for(const d of difs.filter(d=>d.tipo==='importe')){const c=cands.find(o=>o.x.id===d.mov);fixes.push({mov:d.mov,x:c.x,a:d.c,m:Math.abs(d.m),f:null,d:d.d,antes:Math.abs(c.v)})}
+  for(const l of lin){if(l.ok)continue;let best=null;
+    for(const c of cands){if(usado.has(c)||c.a!==l.acct||Math.abs(c.v-l.m)>0.011||/^z/.test(c.x.id))continue;
+      const dd=Math.min(dias(c.x.f,l.f),dias(c.x.f,esperado(l)));if(dd<=10&&(!best||dd<best.dd))best={c,dd}}
+    if(best){usado.add(best.c);l.ok=true;fixes.push({mov:best.c.x.id,x:best.c.x,a:l.acct,m:null,f:esperado(l),d:l.d,antes:best.c.x.f})}}
+  // 4) lo que está en el estado y no en la app: se agrega (salvo meses que ya vienen sumados de ZetaCuentas)
+  const zMes=new Set(S.movs.filter(x=>/^z/.test(x.id)&&x.f.endsWith('-01')&&(x.c===A.n||(B&&x.c===B.n))).map(x=>x.c+'|'+x.f.slice(0,7)));
+  const esPagoTC=d=>E.tipo==='CA'&&/pago.{0,20}(tarjeta|\btc\b|visa|master|recompensa|\boca\b)|sistarbanc/i.test(d);
+  const adds=[],zSkip=[],manual=[];
+  for(const l of lin){if(l.ok)continue;
+    if(zMes.has(l.acct+'|'+esperado(l).slice(0,7))){zSkip.push(l);continue}
+    if(esPagoTC(l.d)){manual.push({tipo:'falta_app',f:l.f,d:l.d,m:l.m,mon:l.mon,q:l.q,c:l.acct});continue}
+    const t=l.m<0?'I':'G';adds.push({l,t,k:conceptoPorReglas(l.d,t)||conceptoHist(l.d,t)})}
+  // 5) lo cargado en la app que no está en el estado era un estimativo: se quita (los últimos 2 días quedan, pueden venir en el próximo)
+  const dels=[];
+  for(const c of cands)if(!usado.has(c)&&c.x.f>=E.desde&&c.x.f<=E.hasta&&!c.x.cc&&!/^z/.test(c.x.id)&&!dels.some(o=>o.x.id===c.x.id))
+    dels.push({x:c.x,a:c.a,v:c.v,on:c.x.f<=addDias(E.hasta,-2)});
+  E.plan={fixes,adds,dels,zSkip,manual};
+  E.res={ec,match,difs:manual,A:A.n,B:B?B.n:''};
   const AN=S.cfg.anclas||{},nuevo=(E.tipo==='CA'?E.sF!=null:E.sU!=null)&&E.hasta&&(!AN[A.n]||AN[A.n].f<=E.hasta);
-  modal(`<h3>Resultado de la conciliación</h3>
-   <div class="kv"><span>Coinciden</span><b class="pos">${match.length}</b></div>
-   <div class="kv"><span>En el estado y no en la app</span><b>${n.falta_app}</b></div>
-   <div class="kv"><span>En la app y no en el estado</span><b>${n.falta_estado}</b></div>
-   <div class="kv"><span>Importe distinto</span><b>${n.importe}</b></div>
-   <p class="sm mu">Las coincidencias quedan marcadas como conciliadas. Las diferencias van a <b>Por clasificar</b> para que apruebes o rechaces cada una.</p>
+  const lst=(arr,f)=>arr.length?`<div style="max-height:22vh;overflow:auto;border:1px solid var(--ln);border-radius:8px;margin:4px 0 10px">${arr.map(f).join('')}</div>`:'';
+  const li=(a,b,c)=>`<div class="kv xs" style="padding:5px 8px;border-bottom:1px solid var(--ln);gap:8px"><span>${a}</span><span class="num" style="white-space:nowrap">${b}</span>${c||''}</div>`;
+  const P=E.plan;
+  modal(`<h3>El estado de cuenta manda</h3>
+   <p class="xs mu" style="margin-top:0">Lo que entró por avisos era un estimativo. Al guardar, ${h(A.n)}${B?' y '+h(B.n):''} queda${B?'n':''} como dice el estado entre el ${fFecha(E.desde)} y el ${fFecha(E.hasta)}.</p>
+   <div class="kv"><span>✔ Coinciden (mismo día e importe)</span><b class="pos">${match.length}</b></div>
+   <div class="kv"><span>✎ Se corrigen con el dato del estado</span><b>${P.fixes.length}</b></div>
+   ${lst(P.fixes,o=>li(h(o.d)+'<br><span class="mu">'+(o.m!=null?'importe '+fmt(o.antes,monOf(o.a))+' → '+fmt(o.m,monOf(o.a)):'fecha '+fFecha(o.antes)+' → '+fFecha(o.f))+'</span>',''))}
+   <div class="kv"><span>＋ Se agregan desde el estado</span><b>${P.adds.length}</b></div>
+   ${lst(P.adds,o=>li(h(o.l.d)+(o.l.q?' <span class="chip">'+h(o.l.q)+'</span>':'')+'<br><span class="mu">'+fFecha(o.l.f)+' · '+(o.k?h(o.k):'<b class="aj">sin concepto</b> (lo elegís en Por clasificar)')+'</span>',fmt(Math.abs(o.l.m),monOf(o.l.acct))))}
+   <div class="kv"><span>− Se quitan estimativos que no están en el estado</span><b>${P.dels.filter(o=>o.on).length}</b></div>
+   ${lst(P.dels,(o,i)=>li(`<label><input type="checkbox"${o.on?' checked':''} onchange="EC.plan.dels[${i}].on=this.checked"> ${h(o.x.d||o.x.k||titulo(o.x))}</label><br><span class="mu">${fFecha(o.x.f)} · ${h(o.x.k||'')}${o.on?'':' · <b>se conserva</b>: puede entrar en el próximo estado'}</span>`,fmt(Math.abs(o.v),monOf(o.a))))}
+   ${P.zSkip.length?`<p class="xs mu">${P.zSkip.length} línea(s) caen en meses que ya vienen sumados del historial de ZetaCuentas: no se agregan para no contarlas dos veces.</p>`:''}
+   ${P.manual.length?`<p class="xs mu">${P.manual.length} pago(s) de tarjeta sin transferencia en la app: quedan en <b>Por clasificar</b> para que decidas.</p>`:''}
    ${E.tipo==='CA'?(E.sF!=null?(nuevo?`<p class="sm">Al ${fFecha(E.hasta)} <b>${h(A.n)}</b> queda con un saldo de <b class="num">${fmt(E.sF,A.mon)}</b>. Desde ese día suma solo lo posterior.</p>`:`<p class="sm mu">Ya hay un estado más nuevo cargado para esta cuenta: este no cambia el saldo.</p>`):''):E.sU!=null?(nuevo?`<p class="sm">Al ${fFecha(E.hasta)} la tarjeta queda con una deuda de <b class="num">${fmt(E.sU,'UYU')}</b>${B&&E.sD?` y <b class="num">${fmt(E.sD,'USD')}</b>`:''}. Desde ese día suma solo lo posterior, así que aprobar diferencias de este estado no cambia el saldo.${E.venc&&E.venc>=hoy()&&(E.sU>0||E.sD>0)?` El pago queda en la agenda para el <b>${fFecha(E.venc)}</b>.`:''}</p>`:`<p class="sm mu">Ya hay un estado más nuevo cargado para esta tarjeta: este no cambia el saldo ni la agenda.</p>`):''}
    <div class="btns" style="justify-content:flex-end"><button class="btn" onclick="renderEC()">‹ Volver</button><button class="btn pri" id="btnEC" onclick="guardarEC()">Guardar</button></div>`);
 }
@@ -1559,13 +1604,30 @@ function aplicarCierre(E){
 }
 function addDias(f,n){const d=new Date(f+'T12:00');d.setDate(d.getDate()+n);return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())}
 async function guardarEC(){
-  const {ec,match,difs}=EC.res;document.getElementById('btnEC').disabled=true;
+  const {ec,match,difs}=EC.res,P=EC.plan||{fixes:[],adds:[],dels:[]};document.getElementById('btnEC').disabled=true;
   aplicarCierre(EC);
   S.movs.forEach(x=>{if(match.includes(x.id))x.cc=ec});
+  // correcciones: vale el importe / la fecha del estado
+  const cambios=[];
+  for(const o of P.fixes){const mv=S.movs.find(x=>x.id===o.mov);if(!mv)continue;mv.cc=ec;if(o.f)mv.f=o.f;
+    if(o.m!=null){if(mv.t==='T'&&mv.c2===o.a&&mv.m2!=null)mv.m2=r2(o.m);else mv.m=r2(o.m)}cambios.push(mv)}
+  // agregados
+  const nuevos=[];
+  for(const o of P.adds){const l=o.l,q=(l.q||'').split('/').map(Number);
+    const base={t:o.t,f:l.f,c:l.acct,k:o.k||'',m:r2(Math.abs(l.m)),d:l.d,cc:ec,ts:Date.now()};
+    if(q[1]>1){base.f=addMeses(l.f,q[0]-1);const ms=crearCuotas(base,q[1],r2(Math.abs(l.m))*q[1],q[0]);ms.forEach((x,i)=>{x.m=r2(Math.abs(l.m));if(i>0)delete x.cc});nuevos.push(...ms)}
+    else nuevos.push({...base,id:uid()})}
+  // estimativos que no están en el estado
+  const borrar=P.dels.filter(o=>o.on).map(o=>o.x.id);
+  S.movs=S.movs.filter(x=>!borrar.includes(x.id)).concat(nuevos);invalidate();
   S.difs=S.difs.filter(d=>d.ec!==ec).concat(difs.map(d=>({...d,id:'tmp'+uid(),ec})));
   closeModal();go('clasificar');
-  try{await op('guardarConciliacion',JSON.stringify({ec,cuenta:EC.cuenta,conciliados:match,difs}));load()}catch(e){}
-  toast(`Conciliado: ${match.length} coinciden, ${difs.length} diferencias`);
+  try{
+    if(nuevos.length)await op('importMovs',JSON.stringify(nuevos));
+    for(const mv of cambios)await op('saveMov',JSON.stringify(mv));
+    if(borrar.length)await op('deleteMovs',JSON.stringify(borrar));
+    await op('guardarConciliacion',JSON.stringify({ec,cuenta:EC.cuenta,conciliados:match.concat(cambios.map(x=>x.id),nuevos.filter(x=>x.cc).map(x=>x.id)),difs}));load()}catch(e){toast('Hubo un problema al guardar: '+(e.message||e))}
+  toast(`Listo: ${match.length} coinciden · ${cambios.length} corregidos · ${nuevos.filter(x=>x.cc).length} agregados · ${borrar.length} estimativos quitados`);
 }
 
 /* ---------- Versión y actualizaciones ---------- */
