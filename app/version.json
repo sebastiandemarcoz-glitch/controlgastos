@@ -1,1 +1,1 @@
-{"version": "5.7.0", "notas": "El estado de cuenta manda: al conciliar se corrigen los importes y fechas, se agregan las líneas que faltan y se quitan los estimativos que no están en el estado. Lo agregado sin concepto se clasifica en Por clasificar."}
+{"version": "5.7.1", "notas": "Conciliación según el cierre de la tarjeta: lo posterior al cierre no se toca y queda como “próximo estado”. El período arranca el día siguiente al cierre anterior."}

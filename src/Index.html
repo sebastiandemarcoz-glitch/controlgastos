@@ -412,7 +412,7 @@ function rowHTML(x,an,showDate){
   else{v=x.t==='G'?-x.m:x.m;mon=monOf(x.c)}
   const cls=x.t==='T'?'tr':x.t==='A'?'aj':v<0?'neg':'pos';
   const letra=x.t==='T'?'⇄':x.t==='A'?'±':titulo(x).charAt(0).toUpperCase();
-  const fut=(x.q?'<span class="chip">cuota '+h(x.q)+'</span>':'')+(x.f>hoy()?'<span class="chip">futuro</span>':'')+(x.cc?'<span class="chip" title="Conciliado con el estado de cuenta">✓</span>':'');
+  const fut=(x.q?'<span class="chip">cuota '+h(x.q)+'</span>':'')+(x.f>hoy()?'<span class="chip">futuro</span>':'')+(x.cc?'<span class="chip" title="Conciliado con el estado de cuenta">✓</span>':(x.f<=hoy()&&(x.t==='G'||x.t==='I')&&esTC(x.c)?`<span class="chip" style="background:var(--bg);color:var(--mu)" title="Entró por aviso o a mano: se confirma con el estado de cuenta">${(()=>{const a=(S.cfg.anclas||{})[x.c];return a&&x.f>a.f?'próximo estado':'estimado'})()}</span>`:''));
   return `<div class="row" onclick="openMov(${js(x.id)})"><div class="ico ${x.t}">${h(letra)}</div>
    <div class="mid"><div class="t1">${h(titulo(x))}${fut}</div><div class="t2">${sub.join(' · ')}</div></div>
    <div class="num ${cls}">${x.t==='T'&&!an?fmt(v,mon):fmtS(v,mon)}</div></div>`;
@@ -1482,7 +1482,9 @@ function parseEstado(lines,fname){
   const aF=m=>{let y=+m[3];if(y<100)y+=2000;return y+'-'+p2(m[2])+'-'+p2(m[1])};
   if(mv)venc=aF(mv);
   else if(cierre){const all=[...txt.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/g)].map(aF).filter(f=>f>cierre&&dias(f,cierre)<=40).sort();venc=all[0]||''}
-  return {items,desde,hasta:cierre||fs[fs.length-1]||'',cuenta,fname,fmt:fmtId,saldo,venc,cierre:cierre||''};
+  let desde2=desde;const ant=cuenta&&(S.cfg.anclas||{})[cuenta];
+  if(ant&&cierre&&ant.f<cierre&&dias(ant.f,cierre)>=20&&dias(ant.f,cierre)<=45)desde2=addDias(ant.f,1);   // desde el día siguiente al cierre anterior
+  return {items,desde:desde2,hasta:cierre||fs[fs.length-1]||'',cuenta,fname,fmt:fmtId,saldo,venc,cierre:cierre||''};
 }
 function renderEC(){
   const E=EC;
@@ -1548,7 +1550,7 @@ function conciliar(){
   const fixes=[];
   for(const d of difs.filter(d=>d.tipo==='importe')){const c=cands.find(o=>o.x.id===d.mov);fixes.push({mov:d.mov,x:c.x,a:d.c,m:Math.abs(d.m),f:null,d:d.d,antes:Math.abs(c.v)})}
   for(const l of lin){if(l.ok)continue;let best=null;
-    for(const c of cands){if(usado.has(c)||c.a!==l.acct||Math.abs(c.v-l.m)>0.011||/^z/.test(c.x.id))continue;
+    for(const c of cands){if(usado.has(c)||c.a!==l.acct||Math.abs(c.v-l.m)>0.011||/^z/.test(c.x.id)||c.x.f>E.hasta)continue;
       const dd=Math.min(dias(c.x.f,l.f),dias(c.x.f,esperado(l)));if(dd<=10&&(!best||dd<best.dd))best={c,dd}}
     if(best){usado.add(best.c);l.ok=true;fixes.push({mov:best.c.x.id,x:best.c.x,a:l.acct,m:null,f:esperado(l),d:l.d,antes:best.c.x.f})}}
   // 4) lo que está en el estado y no en la app: se agrega (salvo meses que ya vienen sumados de ZetaCuentas)
@@ -1563,7 +1565,8 @@ function conciliar(){
   const dels=[];
   for(const c of cands)if(!usado.has(c)&&c.x.f>=E.desde&&c.x.f<=E.hasta&&!c.x.cc&&!/^z/.test(c.x.id)&&!dels.some(o=>o.x.id===c.x.id))
     dels.push({x:c.x,a:c.a,v:c.v,on:c.x.f<=addDias(E.hasta,-2)});
-  E.plan={fixes,adds,dels,zSkip,manual};
+  const post=S.movs.filter(x=>!x.cc&&x.f>E.hasta&&x.f<=hoy()&&(x.t==='G'||x.t==='I')&&(x.c===A.n||(B&&x.c===B.n))).length;
+  E.plan={fixes,adds,dels,zSkip,manual,post};
   E.res={ec,match,difs:manual,A:A.n,B:B?B.n:''};
   const AN=S.cfg.anclas||{},nuevo=(E.tipo==='CA'?E.sF!=null:E.sU!=null)&&E.hasta&&(!AN[A.n]||AN[A.n].f<=E.hasta);
   const lst=(arr,f)=>arr.length?`<div style="max-height:22vh;overflow:auto;border:1px solid var(--ln);border-radius:8px;margin:4px 0 10px">${arr.map(f).join('')}</div>`:'';
@@ -1577,7 +1580,8 @@ function conciliar(){
    <div class="kv"><span>＋ Se agregan desde el estado</span><b>${P.adds.length}</b></div>
    ${lst(P.adds,o=>li(h(o.l.d)+(o.l.q?' <span class="chip">'+h(o.l.q)+'</span>':'')+'<br><span class="mu">'+fFecha(o.l.f)+' · '+(o.k?h(o.k):'<b class="aj">sin concepto</b> (lo elegís en Por clasificar)')+'</span>',fmt(Math.abs(o.l.m),monOf(o.l.acct))))}
    <div class="kv"><span>− Se quitan estimativos que no están en el estado</span><b>${P.dels.filter(o=>o.on).length}</b></div>
-   ${lst(P.dels,(o,i)=>li(`<label><input type="checkbox"${o.on?' checked':''} onchange="EC.plan.dels[${i}].on=this.checked"> ${h(o.x.d||o.x.k||titulo(o.x))}</label><br><span class="mu">${fFecha(o.x.f)} · ${h(o.x.k||'')}${o.on?'':' · <b>se conserva</b>: puede entrar en el próximo estado'}</span>`,fmt(Math.abs(o.v),monOf(o.a))))}
+   ${lst(P.dels,(o,i)=>li(`<label><input type="checkbox"${o.on?' checked':''} onchange="EC.plan.dels[${i}].on=this.checked"> ${h(o.x.d||o.x.k||titulo(o.x))}</label><br><span class="mu">${fFecha(o.x.f)} · ${h(o.x.k||'')}${o.on?'':' · <b>se conserva</b>: es de los últimos días antes del cierre y puede entrar en el próximo estado'}</span>`,fmt(Math.abs(o.v),monOf(o.a))))}
+   <p class="xs" style="background:var(--bg);padding:8px 10px;border-radius:8px">🗓 Cierre: <b>${fFecha(E.hasta)}</b>. ${P.post===1?'El <b>1</b> gasto de esta tarjeta posterior al cierre <b>no se toca</b>':P.post?`Los <b>${P.post}</b> gastos de esta tarjeta posteriores al cierre <b>no se tocan</b>`:'Los gastos posteriores al cierre <b>no se tocan</b>'}: quedan como estimativo (“próximo estado”) y se confirman con el estado siguiente.</p>
    ${P.zSkip.length?`<p class="xs mu">${P.zSkip.length} línea(s) caen en meses que ya vienen sumados del historial de ZetaCuentas: no se agregan para no contarlas dos veces.</p>`:''}
    ${P.manual.length?`<p class="xs mu">${P.manual.length} pago(s) de tarjeta sin transferencia en la app: quedan en <b>Por clasificar</b> para que decidas.</p>`:''}
    ${E.tipo==='CA'?(E.sF!=null?(nuevo?`<p class="sm">Al ${fFecha(E.hasta)} <b>${h(A.n)}</b> queda con un saldo de <b class="num">${fmt(E.sF,A.mon)}</b>. Desde ese día suma solo lo posterior.</p>`:`<p class="sm mu">Ya hay un estado más nuevo cargado para esta cuenta: este no cambia el saldo.</p>`):''):E.sU!=null?(nuevo?`<p class="sm">Al ${fFecha(E.hasta)} la tarjeta queda con una deuda de <b class="num">${fmt(E.sU,'UYU')}</b>${B&&E.sD?` y <b class="num">${fmt(E.sD,'USD')}</b>`:''}. Desde ese día suma solo lo posterior, así que aprobar diferencias de este estado no cambia el saldo.${E.venc&&E.venc>=hoy()&&(E.sU>0||E.sD>0)?` El pago queda en la agenda para el <b>${fFecha(E.venc)}</b>.`:''}</p>`:`<p class="sm mu">Ya hay un estado más nuevo cargado para esta tarjeta: este no cambia el saldo ni la agenda.</p>`):''}
